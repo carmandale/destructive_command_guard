@@ -205,10 +205,11 @@ fn no_sink_at_all_is_still_data() {
 
 #[test]
 fn a_python_sink_is_deliberately_not_covered() {
-    // `.py` is absent from the list on purpose: this fleet writes probe scripts
-    // constantly, a Python body is not shell, and a shell pattern matching a
-    // line inside one is a coincidence. Adding it here would be a new class of
-    // false positive, not a new catch.
+    // `.py` is absent from the shell list on purpose: this fleet writes probe
+    // scripts constantly, a Python body is not shell, and a shell pattern
+    // matching a line inside one is a coincidence. A pack written to read
+    // program source opts in with `heredoc_program_bodies` instead
+    // (`.agent-config-li351`); core never does.
     let cmd = format!("cat >/private/tmp/census.py <<'EOF'\n{TRIGGER}\nEOF");
     assert_allowed(&cmd, "a python body is not shell");
 }

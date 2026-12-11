@@ -1680,6 +1680,9 @@ pub struct ExternalPackStore {
     keywords: Vec<&'static str>,
     /// Warnings from pack loading (for diagnostics).
     warnings: Vec<String>,
+    /// Packs that opted in to program-file heredoc bodies
+    /// (`heredoc_program_bodies`, `.agent-config-li351`).
+    program_heredoc_packs: HashSet<String>,
 }
 
 impl ExternalPackStore {
@@ -1689,7 +1692,14 @@ impl ExternalPackStore {
             packs: HashMap::new(),
             keywords: Vec::new(),
             warnings: Vec::new(),
+            program_heredoc_packs: HashSet::new(),
         }
+    }
+
+    /// Does this pack read the bodies of heredocs written to program files?
+    #[must_use]
+    pub fn reads_program_heredoc_bodies(&self, id: &str) -> bool {
+        self.program_heredoc_packs.contains(id)
     }
 
     /// Get a pack by ID.
@@ -1874,6 +1884,9 @@ pub fn load_external_packs(paths: &[String]) -> &'static ExternalPackStore {
         // Convert and store loaded packs
         for loaded in result.packs {
             let id = loaded.id.clone();
+            if loaded.pack.heredoc_program_bodies {
+                store.program_heredoc_packs.insert(id.clone());
+            }
             let pack = loaded.pack.into_pack();
 
             // Collect keywords
