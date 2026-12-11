@@ -86,6 +86,13 @@ pub struct ExternalPack {
     /// Safe patterns that explicitly allow commands.
     #[serde(default)]
     pub safe_patterns: Vec<ExternalSafePattern>,
+
+    /// Match this pack against the bodies of heredocs written to program files
+    /// (`.mjs` `.js` `.ts` `.py`), which every other pack sees masked as data
+    /// (`.agent-config-li351`). For packs whose patterns are written to read
+    /// program source, such as a process launch inside a Node probe.
+    #[serde(default)]
+    pub heredoc_program_bodies: bool,
 }
 
 /// Default schema version for packs that don't specify one.

@@ -3731,22 +3731,26 @@ fn captured_variable_is_executed(rest: &str, name: &str) -> bool {
         .any(|&end| heredoc_output_reaches_executor(rest, end))
 }
 
-/// Extensions whose file content IS a program, so a pack rule reading a line
-/// of it is reading code that will run rather than prose.
+/// Extensions whose file content IS shell, so a shell rule reading a line of it
+/// is reading shell rather than prose.
 ///
-/// Shell scripts first (`.agent-config-5xz9p`), then program files
-/// (`.agent-config-li351`): a Chrome launch inside a Node or Python probe is
-/// invisible to every pack while the body is masked, and packs such as
-/// local.chrome_keychain are written to match that code (a `spawnSync` array
-/// is not shell, and the pattern reads it on purpose). The boundary stays
-/// the sink's extension: a `.md` body naming the same launch is
-/// documentation, and masking it is what keeps spec 333's 88 documentation
-/// false positives closed.
-const SHELL_SCRIPT_SINK_EXTENSIONS: &[&str] = &[
-    ".sh", ".bash", ".zsh", ".ksh", ".command", ".mjs", ".js", ".ts", ".py",
-];
+/// Deliberately short. `.py`, `.rb` and `.js` are absent: this fleet writes
+/// those as probe scripts constantly, their bodies are not shell, and a shell
+/// pattern matching a line inside one is a coincidence, not a finding. A pack
+/// written to read program source opts in to those bodies instead; see
+/// `PROGRAM_SINK_EXTENSIONS`.
+const SHELL_SCRIPT_SINK_EXTENSIONS: &[&str] = &[".sh", ".bash", ".zsh", ".ksh", ".command"];
 
-/// Is this heredoc's body being written into a shell or program script?
+/// Extensions whose file content is a program in another language
+/// (`.agent-config-li351`). Bodies written to these stay masked for every pack
+/// except one that opts in (`heredoc_program_bodies: true` in its YAML), so a
+/// pack written to read program source -- local.chrome_keychain matches a
+/// `spawnSync(CHROME, ["--headless"])` launch -- sees it, while shell packs
+/// never read an inert destructive-looking string inside a `.py` fixture as a
+/// command.
+const PROGRAM_SINK_EXTENSIONS: &[&str] = &[".mjs", ".js", ".ts", ".py"];
+
+/// Is this heredoc's body being written into a shell script?
 ///
 /// The two vetoes above ask where the body goes *now* -- down a pipe, out of a
 /// substitution. This one asks where it goes *later*. `cat > probe.sh <<'EOF'`
@@ -3781,6 +3785,18 @@ const SHELL_SCRIPT_SINK_EXTENSIONS: &[&str] = &[
 /// because a shorter segment can only leave the body masked as it is today.
 #[must_use]
 pub fn heredoc_body_sinks_into_shell_script(command: &str, heredoc_start: usize) -> bool {
+    heredoc_sink_has_extension(command, heredoc_start, SHELL_SCRIPT_SINK_EXTENSIONS)
+}
+
+/// Is this heredoc's body being written into a program file
+/// (`PROGRAM_SINK_EXTENSIONS`)? Same segment bound as
+/// `heredoc_body_sinks_into_shell_script`; only opted-in packs act on it.
+#[must_use]
+pub fn heredoc_body_sinks_into_program_file(command: &str, heredoc_start: usize) -> bool {
+    heredoc_sink_has_extension(command, heredoc_start, PROGRAM_SINK_EXTENSIONS)
+}
+
+fn heredoc_sink_has_extension(command: &str, heredoc_start: usize, extensions: &[&str]) -> bool {
     let Some(before) = command.get(..heredoc_start) else {
         return false;
     };
@@ -3797,9 +3813,7 @@ pub fn heredoc_body_sinks_into_shell_script(command: &str, heredoc_start: usize)
         .split(|c: char| c.is_whitespace() || matches!(c, '>' | '<' | '(' | ')' | '"' | '\'' | '`'))
         .any(|word| {
             let lowered = word.to_ascii_lowercase();
-            SHELL_SCRIPT_SINK_EXTENSIONS
-                .iter()
-                .any(|ext| lowered.ends_with(ext))
+            extensions.iter().any(|ext| lowered.ends_with(ext))
         })
 }
 
@@ -3882,7 +3896,27 @@ pub fn heredoc_body_is_inert(
 /// heredoc content was replaced with placeholder text.
 #[must_use]
 pub fn mask_non_executing_heredocs(command: &str) -> std::borrow::Cow<'_, str> {
+    mask_heredocs(command, false)
+}
+
+/// `mask_non_executing_heredocs`, keeping program-file bodies visible.
+///
+/// A body written to a `PROGRAM_SINK_EXTENSIONS` file stays unmasked. The
+/// evaluator matches only packs that opt in (`heredoc_program_bodies`) against
+/// this view (`.agent-config-li351`).
+#[must_use]
+pub fn mask_non_executing_heredocs_keeping_program_files(
+    command: &str,
+) -> std::borrow::Cow<'_, str> {
+    mask_heredocs(command, true)
+}
+
+fn mask_heredocs(command: &str, keep_program_files: bool) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
+    let inert = |heredoc_start: usize, target: Option<&str>, body_end: usize| {
+        heredoc_body_is_inert(command, target, heredoc_start, body_end)
+            && !(keep_program_files && heredoc_body_sinks_into_program_file(command, heredoc_start))
+    };
 
     // Quick check: no heredoc operator means nothing to mask
     if !command.contains("<<") {
@@ -3923,14 +3957,7 @@ pub fn mask_non_executing_heredocs(command: &str) -> std::borrow::Cow<'_, str> {
                 if let Some((content_start, content_end, _single_quoted)) =
                     find_herestring_content_bounds(command, heredoc_start + 3)
                         .filter(|bounds| bounds.2)
-                        .filter(|bounds| {
-                            heredoc_body_is_inert(
-                                command,
-                                target_cmd.as_deref(),
-                                heredoc_start,
-                                bounds.1,
-                            )
-                        })
+                        .filter(|bounds| inert(heredoc_start, target_cmd.as_deref(), bounds.1))
                 {
                     // Copy up to the content start (includes <<<)
                     if result.is_empty() {
@@ -3979,15 +4006,10 @@ pub fn mask_non_executing_heredocs(command: &str) -> std::borrow::Cow<'_, str> {
                 // `compound_output_reaches_executor` resumes from there. Every
                 // veto is a way the body still reaches an interpreter with a
                 // non-executing receiver, and none of them can see the others.
-                if let Some(body_end) = find_heredoc_terminator(
-                    command,
-                    body_start,
-                    &delimiter,
-                    heredoc_type,
-                )
-                .filter(|end| {
-                    heredoc_body_is_inert(command, target_cmd.as_deref(), heredoc_start, *end)
-                }) {
+                if let Some(body_end) =
+                    find_heredoc_terminator(command, body_start, &delimiter, heredoc_type)
+                        .filter(|end| inert(heredoc_start, target_cmd.as_deref(), *end))
+                {
                     // Mask the heredoc body while preserving length and newlines.
                     if result.is_empty() {
                         result = command[..body_start].to_string();
@@ -6259,32 +6281,35 @@ fi"#;
         );
     }
 
-    /// Program-file sinks are not data (`.agent-config-li351`): a heredoc
-    /// written to a `.mjs`/`.js`/`.ts`/`.py` file stays visible to the packs,
-    /// like a `.sh` file, while a prose sink keeps masking.
+    /// Program-file sinks (`.agent-config-li351`): masked for every pack by
+    /// default, visible only in the view opted-in packs read. A `.sh` sink is
+    /// visible in both; a prose sink in neither.
     #[test]
-    fn program_file_sink_heredoc_bodies_stay_visible() {
+    fn program_file_sink_bodies_are_visible_only_to_the_opt_in_view() {
         let launch = format!("{}{}", "Google Chrome --", "headless");
+        let write = |sink: &str| format!("cat > {sink} <<'EOF'\nspawnSync(\"{launch}\")\nEOF");
         for sink in [
             "/tmp/probe.mjs",
             "/tmp/probe.js",
             "/tmp/probe.ts",
             "/tmp/probe.py",
-            "/tmp/probe.sh",
         ] {
-            let cmd = format!("cat > {sink} <<'EOF'\nspawnSync(\"{launch}\")\nEOF\nnode {sink}");
-            let m = mask_non_executing_heredocs(&cmd);
+            let cmd = write(sink);
             assert!(
-                m.contains(&launch),
-                "a heredoc written to {sink} is a program, so its body must stay visible: {m:?}"
+                !mask_non_executing_heredocs(&cmd).contains(&launch),
+                "a {sink} body is masked for packs that did not opt in"
+            );
+            assert!(
+                mask_non_executing_heredocs_keeping_program_files(&cmd).contains(&launch),
+                "a {sink} body is visible to packs that opted in"
             );
         }
-        let doc = format!("cat > /tmp/notes.md <<'EOF'\nspawnSync(\"{launch}\")\nEOF");
-        let m = mask_non_executing_heredocs(&doc);
-        assert!(
-            !m.contains(&launch),
-            "a heredoc written to a .md file is prose, so its body must stay masked: {m:?}"
-        );
+        let script = write("/tmp/probe.sh");
+        assert!(mask_non_executing_heredocs(&script).contains(&launch));
+        assert!(mask_non_executing_heredocs_keeping_program_files(&script).contains(&launch));
+        let doc = write("/tmp/notes.md");
+        assert!(!mask_non_executing_heredocs(&doc).contains(&launch));
+        assert!(!mask_non_executing_heredocs_keeping_program_files(&doc).contains(&launch));
     }
 
     /// Cross-line soundness for the existing #109 data-sink path: a `cat`/`tee`

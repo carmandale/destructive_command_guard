@@ -17,8 +17,8 @@
 //! Written from both sides on purpose. The bypass cases pin that the body is seen
 //! again; the data cases pin that the masking spec 333 exists to protect did not
 //! go with it. Deleting `heredoc_body_sinks_into_shell_script`'s call sites turns
-//! the first group red; widening it to "any redirect to a file" turns the second group
-//! red. Program sinks (`.py`, `.mjs`, ...) count as scripts since `.agent-config-li351`.
+//! the first group red; widening it to "any redirect to a file" or to `.py` turns
+//! the second group red.
 //!
 //! Every assertion is on `evaluate_command`, never on `mask_non_executing_heredocs`
 //! directly. The evaluator masks the NORMALIZED command, so a masking assertion
@@ -204,14 +204,14 @@ fn no_sink_at_all_is_still_data() {
 }
 
 #[test]
-fn a_python_sink_is_a_program_sink() {
-    // `.py` used to be left out on the theory that a shell pattern matching a
-    // line of Python is a coincidence. `.agent-config-li351` measured the other
-    // side: agents write probe programs (`.mjs`, `.py`, ...) whose bodies launch
-    // processes, and masking them as data left Codex and Grok with no guard on
-    // those launches. A program body is judged with the packs like a script.
+fn a_python_sink_is_deliberately_not_covered() {
+    // `.py` is absent from the shell list on purpose: this fleet writes probe
+    // scripts constantly, a Python body is not shell, and a shell pattern
+    // matching a line inside one is a coincidence. A pack written to read
+    // program source opts in with `heredoc_program_bodies` instead
+    // (`.agent-config-li351`); core never does.
     let cmd = format!("cat >/private/tmp/census.py <<'EOF'\n{TRIGGER}\nEOF");
-    assert_denied(&cmd, "a python body is a program the packs judge");
+    assert_allowed(&cmd, "a python body is not shell");
 }
 
 #[test]

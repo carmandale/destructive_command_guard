@@ -1799,7 +1799,8 @@ fn evaluate_at_path_impl(
     let masked = crate::heredoc::mask_non_executing_heredocs(&normalized);
     let command_for_packs = masked.as_ref();
 
-    let result = evaluate_packs_with_allowlists(
+    let mut held_pack_rules = held_pack_rules;
+    let mut result = evaluate_packs_with_allowlists(
         command_for_packs,
         &normalized,
         command_for_match,
@@ -1826,8 +1827,51 @@ fn evaluate_at_path_impl(
         // deadline to pass, and its callers are not the hook.
         deadline,
         project_path,
-        held_pack_rules,
+        held_pack_rules.as_deref_mut(),
     );
+
+    // Step 7b (`.agent-config-li351`): packs that opt in (`heredoc_program_bodies`)
+    // also read the bodies of heredocs written to program files, which stay
+    // masked for every other pack -- a shell pack must not read an inert string
+    // in a `.py` fixture as a command. Only a denial from this second view
+    // replaces the first answer.
+    if result.decision != EvaluationDecision::Deny && !result.skipped_due_to_budget {
+        let program_view =
+            crate::heredoc::mask_non_executing_heredocs_keeping_program_files(&normalized);
+        if program_view.as_ref() != command_for_packs {
+            let opted_in: Vec<String> = crate::packs::get_external_packs()
+                .map(|store| {
+                    ordered_packs
+                        .iter()
+                        .filter(|id| store.reads_program_heredoc_bodies(id))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !opted_in.is_empty() {
+                let program_result = evaluate_packs_with_allowlists(
+                    program_view.as_ref(),
+                    &normalized,
+                    command_for_match,
+                    command,
+                    &opted_in,
+                    allowlists,
+                    // The keyword index is positional over `ordered_packs`; the
+                    // per-pack keyword scan stands in for this short list.
+                    None,
+                    policy,
+                    confidence,
+                    deadline,
+                    project_path,
+                    held_pack_rules,
+                );
+                if program_result.decision == EvaluationDecision::Deny {
+                    result = program_result;
+                }
+            }
+        }
+    }
+
     answer_after_pack_scan(
         result,
         heredoc_pending,
