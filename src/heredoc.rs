@@ -6265,7 +6265,13 @@ fi"#;
     #[test]
     fn program_file_sink_heredoc_bodies_stay_visible() {
         let launch = format!("{}{}", "Google Chrome --", "headless");
-        for sink in ["/tmp/probe.mjs", "/tmp/probe.js", "/tmp/probe.ts", "/tmp/probe.py", "/tmp/probe.sh"] {
+        for sink in [
+            "/tmp/probe.mjs",
+            "/tmp/probe.js",
+            "/tmp/probe.ts",
+            "/tmp/probe.py",
+            "/tmp/probe.sh",
+        ] {
             let cmd = format!("cat > {sink} <<'EOF'\nspawnSync(\"{launch}\")\nEOF\nnode {sink}");
             let m = mask_non_executing_heredocs(&cmd);
             assert!(
