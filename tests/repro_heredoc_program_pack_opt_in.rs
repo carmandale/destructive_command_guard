@@ -42,12 +42,17 @@ fn launch_written_to(sink: &str) -> String {
 
 /// `dcg hook --batch` on one command, with the pack opted in or not.
 fn hook(opt_in: bool, command: &str) -> Value {
+    hook_with(PACK, opt_in, command)
+}
+
+/// [`hook`] with a given pack.
+fn hook_with(pack: &str, opt_in: bool, command: &str) -> Value {
     let sandbox = spawn::sandbox();
     let root = sandbox.root();
     let pack = if opt_in {
-        format!("{PACK}heredoc_program_bodies: true\n")
+        format!("{pack}heredoc_program_bodies: true\n")
     } else {
-        PACK.to_string()
+        pack.to_string()
     };
     let pack_path = root.join("custom.yaml");
     std::fs::write(&pack_path, pack).expect("write custom pack");
@@ -125,4 +130,22 @@ fn core_packs_never_read_a_program_file_body() {
     let script = command.replace("/tmp/fixture.py", "/tmp/fixture.sh");
     let answer = hook(true, &script);
     assert_eq!(answer["decision"], "deny", "{answer}");
+}
+
+#[test]
+fn a_held_header_match_does_not_hide_a_blocking_body_match() {
+    // chip R2F1 on d9999aab: a Medium rule (warn) on the visible header returned
+    // a held Deny from the first view, and step 7b skipped the body view.
+    let pack = format!(
+        "{PACK}  - name: probe-header\n    pattern: cat > /tmp/probe\n    severity: medium\n    description: Probe written\n"
+    )
+    .replace("  - spawnSync\n", "  - spawnSync\n  - probe\n");
+    let command = launch_written_to("/tmp/probe.mjs");
+    let answer = hook_with(&pack, true, &command);
+    assert_eq!(answer["decision"], "deny", "{answer}");
+    assert_eq!(answer["rule_id"], RULE, "{answer}");
+
+    // Control: without the opt-in only the held header rule matches.
+    let answer = hook_with(&pack, false, &command);
+    assert_ne!(answer["decision"], "deny", "{answer}");
 }

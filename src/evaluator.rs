@@ -1833,9 +1833,14 @@ fn evaluate_at_path_impl(
     // Step 7b (`.agent-config-li351`): packs that opt in (`heredoc_program_bodies`)
     // also read the bodies of heredocs written to program files, which stay
     // masked for every other pack -- a shell pack must not read an inert string
-    // in a `.py` fixture as a command. Only a denial from this second view
-    // replaces the first answer.
-    if result.decision != EvaluationDecision::Deny && !result.skipped_due_to_budget {
+    // in a `.py` fixture as a command. The second view is searched unless the
+    // first answer already blocks: a Deny the policy or confidence holds as a
+    // warning (a Medium rule on the visible `cat > probe.mjs` header) must not
+    // hide a blocking rule in the body. Its denial replaces the first answer
+    // when it blocks, or when the first answer was no denial at all.
+    let first_blocks = result.decision == EvaluationDecision::Deny
+        && decision_blocks(policy, confidence, command, &result);
+    if !first_blocks && !result.skipped_due_to_budget {
         let program_view =
             crate::heredoc::mask_non_executing_heredocs_keeping_program_files(&normalized);
         if program_view.as_ref() != command_for_packs {
@@ -1865,7 +1870,10 @@ fn evaluate_at_path_impl(
                     project_path,
                     held_pack_rules,
                 );
-                if program_result.decision == EvaluationDecision::Deny {
+                if program_result.decision == EvaluationDecision::Deny
+                    && (result.decision != EvaluationDecision::Deny
+                        || decision_blocks(policy, confidence, command, &program_result))
+                {
                     result = program_result;
                 }
             }
