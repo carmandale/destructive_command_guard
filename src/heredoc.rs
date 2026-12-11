@@ -3731,15 +3731,22 @@ fn captured_variable_is_executed(rest: &str, name: &str) -> bool {
         .any(|&end| heredoc_output_reaches_executor(rest, end))
 }
 
-/// Extensions whose file content IS shell, so a shell rule reading a line of it
-/// is reading shell rather than prose.
+/// Extensions whose file content IS a program, so a pack rule reading a line
+/// of it is reading code that will run rather than prose.
 ///
-/// Deliberately short. `.py`, `.rb` and `.js` are absent: this fleet writes
-/// those as probe scripts constantly, their bodies are not shell, and a shell
-/// pattern matching a line inside one is a coincidence, not a finding.
-const SHELL_SCRIPT_SINK_EXTENSIONS: &[&str] = &[".sh", ".bash", ".zsh", ".ksh", ".command"];
+/// Shell scripts first (`.agent-config-5xz9p`), then program files
+/// (`.agent-config-li351`): a Chrome launch inside a Node or Python probe is
+/// invisible to every pack while the body is masked, and packs such as
+/// local.chrome_keychain are written to match that code (a `spawnSync` array
+/// is not shell, and the pattern reads it on purpose). The boundary stays
+/// the sink's extension: a `.md` body naming the same launch is
+/// documentation, and masking it is what keeps spec 333's 88 documentation
+/// false positives closed.
+const SHELL_SCRIPT_SINK_EXTENSIONS: &[&str] = &[
+    ".sh", ".bash", ".zsh", ".ksh", ".command", ".mjs", ".js", ".ts", ".py",
+];
 
-/// Is this heredoc's body being written into a shell script?
+/// Is this heredoc's body being written into a shell or program script?
 ///
 /// The two vetoes above ask where the body goes *now* -- down a pipe, out of a
 /// substitution. This one asks where it goes *later*. `cat > probe.sh <<'EOF'`
@@ -6249,6 +6256,28 @@ fi"#;
         assert!(
             ma.contains("cat <<'EOF'"),
             "the receiver's own line must be preserved: {ma:?}"
+        );
+    }
+
+    /// Program-file sinks are not data (`.agent-config-li351`): a heredoc
+    /// written to a `.mjs`/`.js`/`.ts`/`.py` file stays visible to the packs,
+    /// like a `.sh` file, while a prose sink keeps masking.
+    #[test]
+    fn program_file_sink_heredoc_bodies_stay_visible() {
+        let launch = format!("{}{}", "Google Chrome --", "headless");
+        for sink in ["/tmp/probe.mjs", "/tmp/probe.js", "/tmp/probe.ts", "/tmp/probe.py", "/tmp/probe.sh"] {
+            let cmd = format!("cat > {sink} <<'EOF'\nspawnSync(\"{launch}\")\nEOF\nnode {sink}");
+            let m = mask_non_executing_heredocs(&cmd);
+            assert!(
+                m.contains(&launch),
+                "a heredoc written to {sink} is a program, so its body must stay visible: {m:?}"
+            );
+        }
+        let doc = format!("cat > /tmp/notes.md <<'EOF'\nspawnSync(\"{launch}\")\nEOF");
+        let m = mask_non_executing_heredocs(&doc);
+        assert!(
+            !m.contains(&launch),
+            "a heredoc written to a .md file is prose, so its body must stay masked: {m:?}"
         );
     }
 
